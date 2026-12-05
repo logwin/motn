@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Joueurs actifs — VTES Mobile</title>
+<!--
+  JOUEURS ACTIFS — page de l'atelier des signalements (servie par vtes_reports.py sur /players).
+  Lit /api/players : signe de vie anonyme des installations au démarrage du jeu (PlayerHeartbeat.cs, migration
+  Assets/Scripts/Game/Net/migrations/2026-11-13_joueurs_actifs.sql). Lecture seule.
+  DEUX MODES, comme dashboard.html : servie par l'atelier local, elle lit /api/players ; fabriquée par
+  build_remote.py (page distante, GitHub Pages), elle reçoit le module distant.js et lit Supabase
+  directement, avec la session ouverte dans l'atelier des signalements.
+-->
+<style>
+  :root{
+    --ink:#08080a; --panel:#120d0f; --panel2:#180f12; --line:#2a1d20;
+    --gold:#b8975a; --goldlit:#e7c56b; --bone:#ddd6c6; --ash:#8f877a;
+    --ok:#5f8f5a; --warn:#c9a24a; --bad:#c05a5a;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--ink);color:var(--bone);
+       font:14px/1.5 "Segoe UI",system-ui,-apple-system,sans-serif}
+  a{color:var(--goldlit)}
+  button{font:inherit;color:var(--bone);border:1px solid var(--line);border-radius:3px;padding:6px 9px;
+         cursor:pointer;background:#1a1113}
+  button:hover{border-color:var(--gold);color:var(--goldlit)}
+  button.primary{background:#33161a;border-color:var(--gold);color:var(--goldlit);font-weight:600}
+  header{display:flex;align-items:center;gap:14px;padding:12px 18px;flex-wrap:wrap;
+         background:linear-gradient(180deg,#1a1013,#0d0809);border-bottom:1px solid var(--gold)}
+  header h1{margin:0;font-size:17px;letter-spacing:.06em;color:var(--goldlit);font-weight:600}
+  header .sub{color:var(--ash);font-size:12px}
+  .spacer{flex:1}
+  main{padding:14px 18px 60px;max-width:1200px}
+  .counts{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px}
+  .count{border:1px solid var(--line);border-radius:4px;background:var(--panel);padding:8px 14px;min-width:150px}
+  .count b{display:block;font-size:26px;color:var(--goldlit);font-weight:600;font-variant-numeric:tabular-nums}
+  .count span{font-size:12px;color:var(--ash)}
+  .seg{display:inline-flex;border:1px solid var(--line);border-radius:4px;overflow:hidden;margin-bottom:8px}
+  .seg button{border:0;border-radius:0;background:transparent;color:var(--ash);padding:5px 12px}
+  .seg button.on{background:var(--panel2);color:var(--goldlit)}
+  .chart{position:relative;border:1px solid var(--line);border-radius:4px;background:var(--panel);padding:10px 6px 4px}
+  .chart svg{display:block;width:100%;height:260px}
+  .chart .axis{fill:var(--ash);font-size:11px}
+  .chart .grid{stroke:var(--line);stroke-width:1}
+  .chart .line{fill:none;stroke:var(--goldlit);stroke-width:2;stroke-linejoin:round}
+  .chart .area{fill:var(--gold);opacity:.12}
+  .chart .cross{stroke:var(--ash);stroke-width:1;stroke-dasharray:3 3}
+  .chart .dot{fill:var(--goldlit);stroke:var(--panel);stroke-width:2}
+  .tip{position:absolute;pointer-events:none;background:#0d090a;border:1px solid var(--gold);border-radius:3px;
+       padding:5px 9px;font-size:12px;white-space:nowrap;display:none}
+  .tip b{color:var(--goldlit);font-size:14px}
+  h2{font-size:12px;text-transform:uppercase;letter-spacing:.12em;color:var(--gold);margin:26px 0 8px;font-weight:600}
+  .hint{color:var(--ash);font-size:12px;margin:4px 0 10px}
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th{text-align:left;color:var(--gold);font-weight:600;font-size:11px;text-transform:uppercase;
+     letter-spacing:.08em;border-bottom:1px solid var(--gold);padding:6px 8px;white-space:nowrap}
+  td{border-bottom:1px solid var(--line);padding:5px 8px}
+  th.num,td.num{text-align:right;font-variant-numeric:tabular-nums}
+  td.name{color:var(--goldlit)}
+  td.small{color:var(--ash);font-size:12px}
+  .err{background:#2a1113;border:1px solid var(--bad);color:#eab9b9;padding:9px 12px;border-radius:3px;margin-bottom:12px}
+  .note{background:#241d0f;border:1px solid var(--warn);color:#e6d3a3;padding:9px 12px;border-radius:3px;margin-bottom:12px}
+  .empty{color:var(--ash);text-align:center;padding:20px 0;font-style:italic}
+  details{margin-top:10px} summary{cursor:pointer;color:var(--ash);font-size:12px}
+  @media (max-width:860px){
+    header{padding:10px 12px;gap:8px} main{padding:10px 10px 60px}
+    .cols{grid-template-columns:1fr} .wrap{overflow-x:auto}
+  }
+</style>
+</head>
+<body>
+<header>
+  <a href="./" title="Retour à l'atelier des signalements">← Atelier</a>
+  <h1>Joueurs actifs</h1>
+  <span class="sub" id="sub">chargement…</span>
+  <span class="spacer"></span>
+  <button class="primary" id="btnLoad">↻ Actualiser</button>
+</header>
+
+<main>
+  <div id="banner"></div>
+  <div class="counts" id="counts"></div>
+
+  <div class="seg" id="seg">
+    <button class="on" data-k="dau">Par jour</button>
+    <button data-k="wau">Sur 7 jours</button>
+    <button data-k="mau">Sur 30 jours</button>
+    <button data-k="new">Nouvelles installations</button>
+  </div>
+  <p class="hint" id="chartHint"></p>
+  <div class="chart" id="chart"><svg id="svg"></svg><div class="tip" id="tip"></div></div>
+  <details><summary>Voir les chiffres jour par jour</summary><div class="wrap"><table id="days"></table></div></details>
+
+  <div class="cols">
+    <div>
+      <h2>Par plateforme</h2>
+      <p class="hint">Installations distinctes. web-itch = itch.io, web-pages = GitHub Pages, web-motn = game.masterofthenight.com.</p>
+      <div class="wrap"><table id="platforms"></table></div>
+    </div>
+    <div>
+      <h2>Par version</h2>
+      <p class="hint">Une installation mise à jour dans la période compte dans chacune de ses versions.</p>
+      <div class="wrap"><table id="versions"></table></div>
+    </div>
+  </div>
+</main>
+
+<script>
+// MODE DISTANT : build_remote.py remplace le premier marqueur par {url, anon_key} et le second par le
+// module Tools/reports/distant.js. Servie par vtes_reports.py, la page garde REMOTE à null.
+const REMOTE = {"url": "https://yoosqngbsdyhocdzzwjj.supabase.co", "anon_key": "sb_publishable_CUOPeEwliBkkj-jAusxIYQ_cM6LL-y8"};
+// ============================================================ MODE DISTANT — Couverture et Joueurs
+//
+// Ce fichier n'est PAS chargé par l'atelier local. build_remote.py l'insère dans coverage.html et
+// players.html (à la place du marqueur DISTANT) quand il fabrique la page distante : la page, servie
+// par GitHub Pages, parle alors DIRECTEMENT à Supabase avec le compte du jeu déjà connecté dans
+// l'atelier des signalements (même session, rangée dans le navigateur).
+//
+//   • télémétrie : deux fonctions SQL réservées aux administrateurs des signalements
+//     (migration 2026-12-05_telemetrie_page_distante.sql) ;
+//   • catalogue, filtres, fiches et icônes : des fichiers écrits à côté de la page par
+//     build_remote.py (catalogue.json, fiches/<n>.json, icon/…) ;
+//   • decks : api.vtesdecks.com, qui répond aux navigateurs.
+//
+// Les routes rendent LA MÊME FORME que le serveur Python (vtes_reports.py) : dBuildCoverage,
+// dBuildDoors et dBuildPlayers sont le portage, ligne pour ligne, de build_coverage, build_doors et
+// build_players. Qui touche l'un touche l'autre — Tools/reports/verifier_distant.py compare les deux.
+// Tout est préfixé « d » pour ne heurter aucun nom des pages.
+
+const D_SESSION_KEY = "vtes_reports_session";          // la clé de dashboard.html : une seule connexion
+const D_MIGRATION = "2026-12-05_telemetrie_page_distante.sql";
+const D_VTESDECKS_API = "https://api.vtesdecks.com/1.0/decks", D_VTESDECKS_PAGE = 20;
+
+class DNeedLogin extends Error { constructor(){ super("connexion requise"); } }
+
+// ---------------------------------------------------------------- session et appels Supabase
+
+function dSession(){ try{ return JSON.parse(localStorage.getItem(D_SESSION_KEY) || "null"); }catch(e){ return null; } }
+function dSaveSession(s){ try{ s ? localStorage.setItem(D_SESSION_KEY, JSON.stringify(s)) : localStorage.removeItem(D_SESSION_KEY); }catch(e){} }
+
+// Un jeton de renouvellement ne sert qu'UNE fois. Couverture lance deux lectures ensemble : elles
+// partagent le même renouvellement (dRenewing) au lieu d'en tenter deux, dont le second échouerait
+// et ferait oublier la session que le premier vient d'obtenir.
+let dRenewing = null;
+async function dRenew(s){
+  let j = {}, ok = false;
+  try{
+    const res = await fetch(REMOTE.url + "/auth/v1/token?grant_type=refresh_token", {
+      method:"POST", headers:{"Content-Type":"application/json", "apikey":REMOTE.anon_key},
+      body:JSON.stringify({refresh_token:s.refresh_token})});
+    j = await res.json().catch(() => ({}));
+    ok = res.ok && !!j.access_token;
+  }catch(e){ ok = false; }
+  if(!ok){
+    // Un autre onglet (l'atelier, à côté) a pu renouveler entre-temps : sa session est la bonne.
+    const autre = dSession();
+    if(autre && autre.access_token && autre.refresh_token !== s.refresh_token && Date.now() < autre.expires_at - 60000) return autre;
+    dSaveSession(null);
+    throw new DNeedLogin();
+  }
+  const neuf = {access_token:j.access_token, refresh_token:j.refresh_token,
+                expires_at:Date.now() + (Number(j.expires_in)||3600)*1000, email:(j.user && j.user.email) || s.email || ""};
+  dSaveSession(neuf);
+  return neuf;
+}
+async function dToken(){
+  let s = dSession();
+  if(!s || !s.access_token) throw new DNeedLogin();
+  if(Date.now() > s.expires_at - 60000){          // jeton presque périmé : on le renouvelle
+    if(!dRenewing) dRenewing = dRenew(s).finally(() => { dRenewing = null; });
+    s = await dRenewing;
+  }
+  return s.access_token;
+}
+
+async function dRest(method, path, body){
+  const token = await dToken();
+  const res = await fetch(REMOTE.url + "/rest/v1" + path, {
+    method, headers:{"apikey":REMOTE.anon_key, "Authorization":"Bearer " + token,
+                     "Content-Type":"application/json", "Accept":"application/json"},
+    body: body === undefined ? undefined : JSON.stringify(body)});
+  if(res.status === 401){ dSaveSession(null); throw new DNeedLogin(); }
+  const text = await res.text();
+  let j = null; try{ j = text ? JSON.parse(text) : null; }catch(e){ j = null; }
+  if(!res.ok){
+    const err = new Error((j && (j.message || j.hint || j.details || j.error))
+                          || ("Supabase HTTP " + res.status + (text ? " — " + text.slice(0, 200) : "")));
+    err.status = res.status; err.code = (j && j.code) || "";
+    throw err;
+  }
+  return j;
+}
+
+// GET paginé (PostgREST plafonne à 1000 lignes par réponse).
+async function dRestAll(path){
+  const out = [], page = 1000;
+  for(let offset = 0; ; offset += page){
+    const rows = await dRest("GET", path + (path.includes("?") ? "&" : "?") + "limit=" + page + "&offset=" + offset);
+    if(!Array.isArray(rows)) break;
+    out.push(...rows);
+    if(rows.length < page) break;
+  }
+  return out;
+}
+
+// La fonction SQL manque (migration pas jouée) : PostgREST répond 404, code PGRST202.
+function dMissing(e){
+  return e && (e.code === "PGRST202" || (e.status === 404 && /function|schema cache/i.test(e.message || "")));
+}
+
+// Erreur → la forme que les pages savent afficher ({error, migration_missing, migration} ou {error, login}).
+function dError(e){
+  if(e instanceof DNeedLogin) return {error:"Connexion requise.", login:true};
+  if(dMissing(e)) return {error:String(e.message || e), migration_missing:true, migration:D_MIGRATION};
+  if(e && (e.code === "42501" || e.status === 403))
+    return {error:"Ce compte n'est pas inscrit comme administrateur des signalements (table card_report_admins)."};
+  return {error:String((e && e.message) || e)};
+}
+
+// ---------------------------------------------------------------- données
+
+// Fichiers écrits à côté de la page par build_remote.py : ils changent avec elle, à chaque
+// publication du jeu (Tools/web_pages.py).
+let dCatalogPromise = null;
+function dCatalog(){
+  if(!dCatalogPromise){
+    dCatalogPromise = fetch("catalogue.json").then(r => {
+      if(!r.ok) throw new Error("catalogue.json introuvable à côté de la page (HTTP " + r.status + ") : relancer Tools/reports/build_remote.py");
+      return r.json();
+    });
+    dCatalogPromise.catch(() => { dCatalogPromise = null; });
+  }
+  return dCatalogPromise;
+}
+
+// Les deux vues de la télémétrie des parties, en UN appel partagé par api/coverage et api/doors
+// (la page les demande ensemble) ; relu à chaque « Actualiser ».
+let dTelemetryPromise = null, dTelemetryAt = 0;
+function dTelemetry(){
+  if(!dTelemetryPromise || Date.now() - dTelemetryAt > 3000){
+    dTelemetryAt = Date.now();
+    dTelemetryPromise = dRest("POST", "/rpc/telemetry_admin_coverage", {});
+    dTelemetryPromise.catch(() => { dTelemetryPromise = null; });
+  }
+  return dTelemetryPromise;
+}
+
+function dBugReports(){
+  return dRestAll("/card_reports?select=id,created_at,card_id,card_name,kind,status,context&kind=eq.bug&order=created_at.desc");
+}
+
+const dSheets = new Map();          // lot de fiches (id / 100) → promesse de {id: fiche}
+async function dCard(id){
+  const lot = Math.floor(id / 100);
+  if(!dSheets.has(lot)){
+    const p = fetch("fiches/" + lot + ".json").then(r => r.ok ? r.json() : {});
+    p.catch(() => dSheets.delete(lot));
+    dSheets.set(lot, p);
+  }
+  const sheet = (await dSheets.get(lot))[String(id)];
+  return sheet || {error:"carte inconnue : " + id};
+}
+
+async function dVtesDecks(cardId, deckType, order, offset){
+  const params = new URLSearchParams({cards:cardId + "=1", offset:String(offset), limit:String(D_VTESDECKS_PAGE)});
+  if(deckType === "TOURNAMENT" || deckType === "COMMUNITY") params.set("type", deckType);
+  if(order === "POPULAR" || order === "NEWEST") params.set("order", order);
+  let data;
+  try{
+    const res = await fetch(D_VTESDECKS_API + "?" + params, {headers:{"Accept":"application/json"}});
+    if(!res.ok) return {error:"vtesdecks HTTP " + res.status};
+    data = await res.json();
+  }catch(e){ return {error:"vtesdecks injoignable — " + (e.message || e)}; }
+  const decks = (data.decks || []).map(d => {
+    const stats = d.stats || {};
+    const hit = (d.filterCards || []).find(f => f.id === cardId);
+    return {
+      id:d.id, url:"https://vtesdecks.com/deck/" + encodeURIComponent(String(d.id || "")),
+      name:d.name || d.id, type:d.type, author:d.author, year:d.year, place:d.place,
+      tournament:d.tournament, position:d.position, players:d.players, views:d.views,
+      copies:hit ? hit.number : null, crypt:stats.crypt, library:stats.library,
+      clans:d.clanIcons || [], disciplines:d.disciplineIcons || [], tags:d.tags || [],
+    };
+  });
+  return {total:data.total ?? decks.length, offset, page:D_VTESDECKS_PAGE, decks,
+          search_url:"https://vtesdecks.com/decks?cards=" + cardId + "%3D1"};
+}
+
+// ---------------------------------------------------------------- portage de vtes_reports.py
+
+// « 1.0.59 » / « v1.0.59 » → [1, 0, 59] ; null si illisible. Comparaison NUMÉRIQUE (1.0.9 < 1.0.10).
+function dParseVersion(text){
+  const m = /^\s*v?(\d{1,3})\.(\d{1,3})\.(\d{1,4})\s*$/.exec(String(text ?? ""));
+  return m ? [+m[1], +m[2], +m[3]] : null;
+}
+function dVersionStr(v){ return v ? v.join(".") : ""; }
+// Ordre des tuples et des chaînes de Python : élément par élément, chaînes par points de code.
+function dCmp(a, b){
+  if(Array.isArray(a) && Array.isArray(b)){
+    for(let i = 0; i < Math.min(a.length, b.length); i++){ const c = dCmp(a[i], b[i]); if(c) return c; }
+    return a.length - b.length;
+  }
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function dInt(v){ const n = parseInt(v, 10); return Number.isFinite(n) ? n : 0; }
+function dReportVersion(context){
+  const m = /(?:build=v?|version=)(\d{1,3}\.\d{1,3}\.\d{1,4})/.exec(context || "");
+  return m ? dParseVersion(m[1]) : null;
+}
+function dVersions(rows){
+  const seen = new Map();
+  for(const r of rows){ const v = dParseVersion(r.version); if(v) seen.set(v.join("."), v); }
+  return [...seen.values()].sort(dCmp);
+}
+function dPlural(n){ return n > 1 ? "s" : ""; }
+
+// build_coverage : télémétrie × signalements de bug × catalogue.
+//   cat = contenu de catalogue.json : {cards:[…], facets, min, open_statuses, human_only_since}
+function dBuildCoverage(cardRows, bugRows, cat, sinceText, minGames){
+  const humanOnly = dParseVersion(cat.human_only_since);
+  if(humanOnly) cardRows = cardRows.filter(r => dCmp(dParseVersion(r.version) || [0, 0, 0], humanOnly) >= 0);
+  const versions = dVersions(cardRows);
+  let since = sinceText ? dParseVersion(sinceText) : null;
+  if(since === null) since = versions.length ? versions[0] : [0, 0, 0];
+  let min = /^\s*[+-]?\d+\s*$/.test(String(minGames ?? "")) ? Math.max(1, parseInt(minGames, 10)) : cat.min;
+  const catalog = new Map(cat.cards.map(c => [c.id, c]));
+
+  // Agrégat par carte : toutes versions, et depuis `since`.
+  const agg = new Map();
+  for(const r of cardRows){
+    const cid = Number(r.card_id);
+    if(r.card_id === null || r.card_id === undefined || r.card_id === "" || !Number.isInteger(cid)) continue;
+    const vt = dParseVersion(r.version);
+    if(!agg.has(cid)) agg.set(cid, {games_all:0, games:0, uses:0, finished:0, last_version:null, last_version_all:null, last_seen:null});
+    const a = agg.get(cid), g = dInt(r.games);
+    a.games_all += g;
+    if(vt && (a.last_version_all === null || dCmp(vt, a.last_version_all) > 0)) a.last_version_all = vt;
+    if(vt && dCmp(vt, since) >= 0){
+      a.games += g;
+      a.uses += dInt(r.uses);
+      a.finished += dInt(r.finished_games);
+      if(a.last_version === null || dCmp(vt, a.last_version) > 0) a.last_version = vt;
+      if(r.last_seen && (a.last_seen === null || r.last_seen > a.last_seen)) a.last_seen = r.last_seen;
+    }
+  }
+
+  // Signalements de bug par carte : par identifiant, sinon par nom exact du catalogue.
+  const byName = new Map();
+  for(const c of cat.cards){ const k = (c.name || "").trim().toLowerCase(); if(!byName.has(k)) byName.set(k, c.id); }
+  // Début approximatif de la période : la plus ancienne « dernière partie » parmi les versions ≥ since.
+  let periodStart = null;
+  for(const r of cardRows){
+    const v = dParseVersion(r.version);
+    if(r.last_seen && v && dCmp(v, since) >= 0 && (periodStart === null || r.last_seen < periodStart)) periodStart = r.last_seen;
+  }
+  const open = new Set(cat.open_statuses), bugs = new Map();
+  for(const b of bugRows){
+    if((b.kind || "bug") !== "bug") continue;
+    let cid = Number(b.card_id || 0);
+    cid = Number.isInteger(cid) && cid ? cid : null;
+    if(cid === null || !catalog.has(cid)){ const named = byName.get((b.card_name || "").trim().toLowerCase()); if(named !== undefined) cid = named; }
+    if(!cid) continue;
+    if(!bugs.has(cid)) bugs.set(cid, {total:0, open:0, recent:0});
+    const e = bugs.get(cid);
+    e.total += 1;
+    if(open.has(b.status || "new")) e.open += 1;
+    const rv = dReportVersion(b.context);
+    const recent = rv !== null ? dCmp(rv, since) >= 0 : !!(periodStart && (b.created_at || "") >= periodStart);
+    if(recent) e.recent += 1;
+  }
+
+  const line = (cid, a) => {
+    const c = catalog.get(cid) || {name:"(carte " + cid + " hors catalogue)", type:""};
+    const bz = bugs.get(cid) || {total:0, open:0, recent:0};
+    a = a || {};
+    return {
+      id:cid, name:c.name, type:c.type,
+      // Ce que filtrent les icônes de la page (absent d'une carte hors catalogue).
+      disc:c.disc || [], combo:!!c.combo, clans:c.clans || [], path:c.path || "",
+      pool:c.pool ?? 0, blood:c.blood ?? 0, conv:c.conv ?? 0, cap:c.cap ?? 0, group:c.group || "",
+      games:a.games ?? 0, uses:a.uses ?? 0, finished_games:a.finished ?? 0, games_all:a.games_all ?? 0,
+      last_version:dVersionStr(a.last_version || a.last_version_all), last_seen:a.last_seen ?? null,
+      bugs:bz.total, bugs_open:bz.open, bugs_recent:bz.recent,
+    };
+  };
+
+  const verified = [], watch = [], never = [];
+  for(const [cid, a] of agg){
+    const row = line(cid, a), reasons = [];
+    if(a.games === 0)
+      reasons.push("aucune partie depuis " + dVersionStr(since) + " (dernière : " + (dVersionStr(a.last_version_all) || "?") + ")");
+    else if(a.games < min)
+      reasons.push(a.games + " partie" + dPlural(a.games) + " < seuil " + min);
+    if(row.bugs_open) reasons.push(row.bugs_open + " bug" + dPlural(row.bugs_open) + " ouvert" + dPlural(row.bugs_open));
+    if(row.bugs_recent)
+      reasons.push(row.bugs_recent + " bug" + dPlural(row.bugs_recent) + " signalé" + dPlural(row.bugs_recent) + " depuis " + dVersionStr(since));
+    if(reasons.length){ row.reason = reasons.join(" ; "); watch.push(row); }
+    else verified.push(row);
+  }
+  for(const c of cat.cards) if(!agg.has(c.id)) never.push(line(c.id));
+
+  verified.sort((x, y) => dCmp([-x.games, x.name], [-y.games, y.name]));
+  watch.sort((x, y) => dCmp([-x.bugs_open, -x.bugs_recent, -x.games, x.name], [-y.bugs_open, -y.bugs_recent, -y.games, y.name]));
+  never.sort((x, y) => dCmp([x.type, x.name], [y.type, y.name]));
+  const types = new Set();
+  for(const c of cat.cards) for(const t of (c.type || "").split("/")) if(t.trim()) types.add(t.trim());
+  let playedSince = 0;
+  for(const a of agg.values()) if(a.games) playedSince++;
+  return {
+    since:dVersionStr(since), min, versions:versions.map(dVersionStr), period_start:periodStart,
+    catalog_size:cat.cards.length,
+    counts:{verified:verified.length, watch:watch.length, never:never.length, played:agg.size, played_since:playedSince},
+    types:[...types].sort(dCmp), facets:cat.facets, verified, watch, never,
+    human_only_since:cat.human_only_since || "", demo:false,
+  };
+}
+
+// build_doors : le relevé des portes, agrégé depuis une version.
+function dBuildDoors(doorRows, sinceText){
+  const versions = dVersions(doorRows);
+  let since = sinceText ? dParseVersion(sinceText) : null;
+  if(since === null) since = versions.length ? versions[0] : [0, 0, 0];
+  const agg = new Map();
+  for(const r of doorRows){
+    const vt = dParseVersion(r.version);
+    if(!vt || dCmp(vt, since) < 0) continue;
+    const sig = r.sig || "";
+    if(!agg.has(sig)) agg.set(sig, {sig, games:0, seen:0, last_seen:null, _vt:null, _versions:new Map()});
+    const a = agg.get(sig);
+    a.games += dInt(r.games);
+    a.seen += dInt(r.seen);
+    a._versions.set(vt.join("."), vt);
+    if(r.last_seen && (a.last_seen === null || r.last_seen > a.last_seen)) a.last_seen = r.last_seen;
+    if(a._vt === null || dCmp(vt, a._vt) >= 0){          // libellés de la version la plus récente
+      a._vt = vt;
+      a.fenetre = r.fenetre || ""; a.intent = r.intent || ""; a.cles = r.cles || "";
+      a.libelle = r.libelle_exemple || ""; a.raison = r.raison_exemple || "";
+    }
+  }
+  const rows = [];
+  for(const a of agg.values()){
+    a.last_version = dVersionStr(a._vt);
+    a.versions = [...a._versions.values()].sort(dCmp).map(dVersionStr);
+    delete a._vt; delete a._versions;
+    rows.push(a);
+  }
+  rows.sort((x, y) => dCmp([-x.games, -x.seen, x.sig], [-y.games, -y.seen, y.sig]));
+  return {since:dVersionStr(since), versions:versions.map(dVersionStr), doors:rows, demo:false};
+}
+
+// build_players : les deux vues du signe de vie, mises en forme pour la page.
+function dBuildPlayers(dailyRows, breakdownRows){
+  const day = v => String(v || "").slice(0, 10);
+  const daily = dailyRows.map(r => ({day:day(r.day), dau:dInt(r.dau), wau:dInt(r.wau), mau:dInt(r.mau), new:dInt(r.new_installs)}))
+                         .sort((x, y) => dCmp(x.day, y.day));
+  let total = {players_today:0, players_7d:0, players_30d:0, installs_all:0};
+  const platforms = [], versions = [];
+  for(const r of breakdownRows){
+    const row = {value:r.value || "", players_today:dInt(r.players_today), players_7d:dInt(r.players_7d),
+                 players_30d:dInt(r.players_30d), installs_all:dInt(r.installs_all), last_day:day(r.last_day)};
+    if(r.dimension === "total") total = row;
+    else if(r.dimension === "platform") platforms.push(row);
+    else if(r.dimension === "version") versions.push(row);
+  }
+  platforms.sort((x, y) => dCmp([-x.players_30d, -x.installs_all, x.value], [-y.players_30d, -y.installs_all, y.value]));
+  versions.sort((x, y) => dCmp(dParseVersion(y.value) || [0, 0, 0], dParseVersion(x.value) || [0, 0, 0]));
+  return {daily, total, platforms, versions, new_30d:daily.slice(-30).reduce((s, r) => s + r.new, 0), demo:false};
+}
+
+// ---------------------------------------------------------------- les routes, comme le serveur local
+
+async function distantApi(path){
+  const cut = path.indexOf("?");
+  const route = (cut < 0 ? path : path.slice(0, cut)).replace(/^\/+/, "");
+  const q = new URLSearchParams(cut < 0 ? "" : path.slice(cut + 1));
+  try{
+    if(route === "api/coverage" || route === "api/doors"){
+      const since = (q.get("since") || "").trim();
+      if(since && dParseVersion(since) === null) return {error:"since illisible : « " + since + " » (attendu x.y.z)"};
+      if(route === "api/doors") return dBuildDoors((await dTelemetry()).doors || [], since || null);
+      const [tl, bugs, cat] = await Promise.all([dTelemetry(), dBugReports(), dCatalog()]);
+      return dBuildCoverage(tl.cards || [], bugs, cat, since || null, q.has("min") ? q.get("min") : String(cat.min));
+    }
+    if(route === "api/players"){
+      const j = await dRest("POST", "/rpc/telemetry_admin_players", {});
+      return dBuildPlayers(j.daily || [], j.breakdown || []);
+    }
+    if(route === "api/card"){
+      const id = Number(q.get("id"));
+      return Number.isInteger(id) ? await dCard(id) : {error:"id illisible"};
+    }
+    if(route === "api/vtesdecks"){
+      const id = Number(q.get("id")), offset = Math.max(0, parseInt(q.get("offset") || "0", 10) || 0);
+      return Number.isInteger(id) ? await dVtesDecks(id, q.get("type") || "", q.get("order") || "", offset)
+                                  : {error:"id ou offset illisible"};
+    }
+    return {error:"route inconnue : " + route};
+  }catch(e){ return dError(e); }
+}
+
+async function api(path) {
+  if (REMOTE) return distantApi(path);
+  return (await fetch(path)).json();   // adresse RELATIVE : la page sert seule (/) et dans le hub (/signalements/)
+}
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const fmtDay = d => new Date(d + "T00:00:00Z").toLocaleDateString("fr-FR", {day: "numeric", month: "short", timeZone: "UTC"});
+const SERIES = {
+  dau: ["joueurs ce jour-là", "Installations qui ont lancé le jeu ce jour-là (UTC)."],
+  wau: ["joueurs sur 7 jours", "Installations distinctes sur les 7 jours qui finissent ce jour-là."],
+  mau: ["joueurs sur 30 jours", "Installations distinctes sur les 30 jours qui finissent ce jour-là."],
+  new: ["nouvelles installations", "Installations vues pour la première fois ce jour-là."],
+};
+let data = null, key = "dau";
+
+function renderCounts() {
+  const t = data.total;
+  $("#counts").innerHTML =
+    `<div class="count"><b>${t.players_today}</b><span>aujourd'hui</span></div>` +
+    `<div class="count"><b>${t.players_7d}</b><span>7 derniers jours</span></div>` +
+    `<div class="count"><b>${t.players_30d}</b><span>30 derniers jours</span></div>` +
+    `<div class="count"><b>${data.new_30d}</b><span>nouvelles installations (30 j)</span></div>` +
+    `<div class="count"><b>${t.installs_all}</b><span>installations vues en tout</span></div>`;
+}
+
+function niceMax(v) {
+  if (v <= 4) return 4;
+  const p = Math.pow(10, Math.floor(Math.log10(v))), m = v / p;
+  return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p;
+}
+
+function renderChart() {
+  $("#chartHint").textContent = SERIES[key][1];
+  const svg = $("#svg"), W = svg.clientWidth || 900, H = 260, L = 40, R = 12, T = 10, B = 26;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const pts = data.daily;
+  if (!pts.length) { svg.innerHTML = ""; return; }
+  const max = niceMax(Math.max(1, ...pts.map(p => p[key])));
+  const x = i => L + (W - L - R) * (pts.length === 1 ? 0.5 : i / (pts.length - 1));
+  const y = v => T + (H - T - B) * (1 - v / max);
+  let g = "";
+  for (let k = 0; k <= 4; k++) {
+    const v = max * k / 4, yy = y(v);
+    g += `<line class="grid" x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/>` +
+         `<text class="axis" x="${L - 6}" y="${yy + 4}" text-anchor="end">${Math.round(v)}</text>`;
+  }
+  // Étiquettes de date : le 1er de chaque mois.
+  pts.forEach((p, i) => { if (p.day.endsWith("-01")) g += `<text class="axis" x="${x(i)}" y="${H - 6}" text-anchor="middle">${fmtDay(p.day)}</text>`; });
+  const line = pts.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p[key]).toFixed(1)}`).join("");
+  g += `<path class="area" d="${line}L${x(pts.length - 1)},${y(0)}L${x(0)},${y(0)}Z"/><path class="line" d="${line}"/>`;
+  g += `<line class="cross" id="cross" y1="${T}" y2="${H - B}" style="display:none"/><circle class="dot" id="dot" r="4.5" style="display:none"/>`;
+  g += `<rect x="${L}" y="0" width="${W - L - R}" height="${H}" fill="transparent" id="hit"/>`;
+  svg.innerHTML = g;
+  const tip = $("#tip"), cross = $("#cross"), dot = $("#dot");
+  $("#hit").onmousemove = ev => {
+    const r = svg.getBoundingClientRect(), mx = (ev.clientX - r.left) * W / r.width;
+    const i = Math.max(0, Math.min(pts.length - 1, Math.round((mx - L) / (W - L - R) * (pts.length - 1))));
+    const p = pts[i], px = x(i), py = y(p[key]);
+    cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.style.display = "";
+    dot.setAttribute("cx", px); dot.setAttribute("cy", py); dot.style.display = "";
+    tip.innerHTML = `${fmtDay(p.day)}<br><b>${p[key]}</b> ${SERIES[key][0]}`;
+    tip.style.display = "block";
+    const sx = px * r.width / W, left = sx + 14 + tip.offsetWidth > r.width ? sx - 14 - tip.offsetWidth : sx + 14;
+    tip.style.left = (left + 6) + "px"; tip.style.top = (py * r.height / H) + "px";
+  };
+  $("#hit").onmouseleave = () => { tip.style.display = "none"; cross.style.display = "none"; dot.style.display = "none"; };
+}
+
+function renderDays() {
+  const rows = data.daily.slice().reverse();
+  $("#days").innerHTML = `<tr><th>jour</th><th class="num">ce jour</th><th class="num">7 jours</th><th class="num">30 jours</th><th class="num">nouvelles</th></tr>` +
+    rows.map(r => `<tr><td class="small">${esc(r.day)}</td><td class="num">${r.dau}</td><td class="num">${r.wau}</td><td class="num">${r.mau}</td><td class="num">${r.new}</td></tr>`).join("");
+}
+
+function renderBreakdown(id, rows, label) {
+  $(id).innerHTML = `<tr><th>${label}</th><th class="num">aujourd'hui</th><th class="num">7 j</th><th class="num">30 j</th><th class="num">en tout</th><th>dernier jour</th></tr>` +
+    (rows.map(r => `<tr><td class="name">${esc(r.value)}</td><td class="num">${r.players_today}</td><td class="num">${r.players_7d}</td>` +
+      `<td class="num">${r.players_30d}</td><td class="num">${r.installs_all}</td><td class="small">${esc(r.last_day)}</td></tr>`).join("")
+     || `<tr><td colspan="6" class="empty">aucun signe de vie</td></tr>`);
+}
+
+async function load() {
+  $("#sub").textContent = "lecture…";
+  $("#banner").innerHTML = "";
+  try {
+    const j = await api("api/players");
+    if (j.error) {
+      data = null;
+      $("#banner").innerHTML = j.login   // page distante : la connexion se fait dans l'atelier des signalements
+        ? `<div class="err"><b>Connexion requise.</b> <a href="./">Ouvre l'atelier des signalements</a>, connecte-toi, puis reviens ici.</div>`
+        : j.migration_missing
+        ? `<div class="err"><b>Signe de vie absent : migration ${esc(j.migration)} à jouer</b> (Supabase &gt; SQL Editor ; ` +
+          `fichier Assets/Scripts/Game/Net/migrations/${esc(j.migration)}).<br><small>${esc(j.error)}</small></div>`
+        : `<div class="err">${esc(j.error)}</div>`;
+      $("#sub").textContent = "indisponible";
+      return;
+    }
+    data = j;
+    if (j.demo) $("#banner").innerHTML = `<div class="note">Mode DÉMO : chiffres factices, rien n'est lu sur Supabase.</div>`;
+    renderCounts(); renderChart(); renderDays();
+    renderBreakdown("#platforms", j.platforms, "plateforme");
+    renderBreakdown("#versions", j.versions, "version");
+    const last = j.daily.length ? j.daily[j.daily.length - 1].day : "";
+    $("#sub").textContent = `installations anonymes · jours UTC · jusqu'au ${last}`;
+  } catch (e) {
+    $("#banner").innerHTML = `<div class="err">${esc(e.message || e)}</div>`;
+    $("#sub").textContent = "erreur";
+  }
+}
+
+for (const b of document.querySelectorAll("#seg button")) b.onclick = () => {
+  document.querySelectorAll("#seg button").forEach(x => x.classList.toggle("on", x === b));
+  key = b.dataset.k; if (data) renderChart();
+};
+window.addEventListener("resize", () => data && renderChart());
+$("#btnLoad").onclick = load;
+load();
+</script>
+</body>
+</html>
